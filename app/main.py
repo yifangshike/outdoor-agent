@@ -1,0 +1,61 @@
+"""Day 1 CLI: multi-turn chat with in-memory history.
+
+Run:  python -m app.main
+Commands: /history  show message history | /clear  reset | /exit  quit
+
+Try this experiment:
+1. Say: 我叫小明，周六想去武功山
+2. Ask: 我刚才说了什么？
+It can answer only because YOU send the history every turn.
+Then /clear and ask again -- it will no longer know.
+"""
+from __future__ import annotations
+
+from app.llm import build_llm
+from app.prompts import SYSTEM_PROMPT
+
+
+def main() -> None:
+    llm = build_llm()
+    messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    print("户外领队助手 Day 1（输入 /exit 退出，/history 看历史，/clear 清空）")
+
+    while True:
+        try:
+            user_input = input("\n你> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n再见！")
+            break
+        if not user_input:
+            continue
+        if user_input == "/exit":
+            print("再见！")
+            break
+        if user_input == "/clear":
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            print("[历史已清空，模型现在什么都不记得]")
+            continue
+        if user_input == "/history":
+            for i, m in enumerate(messages):
+                print(f"{i}. [{m['role']}] {m['content'][:80]}")
+            continue
+
+        messages.append({"role": "user", "content": user_input})
+        try:
+            result = llm.chat(messages)
+        except Exception as exc:  # Day 1: surface errors clearly, don't crash silently
+            print(f"[调用失败] {exc}")
+            messages.pop()  # roll back so history stays consistent
+            continue
+
+        messages.append({"role": "assistant", "content": result.text})
+        print(f"\n助手> {result.text}")
+        if result.prompt_tokens is not None:
+            print(
+                f"[tokens] prompt={result.prompt_tokens} "
+                f"completion={result.completion_tokens} model={result.model}"
+            )
+
+
+if __name__ == "__main__":
+    main()
