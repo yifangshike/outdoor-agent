@@ -1,5 +1,11 @@
 """System prompts, versioned so changes can be evaluated later.
 
+v3 changes (2026-12-27):
+- Structured output: complete planning requests return itinerary JSON only;
+  incomplete requests still ask questions; single-point questions stay prose.
+- The JSON structure is generated from app.schemas.Itinerary so the prompt
+  and the validator share one source of truth.
+
 v2 changes (2026-12-26):
 - Role clarified: serves activity organizers/leaders, not tourists.
 - Added father-interview rules: short vs long trips, route checks,
@@ -8,7 +14,7 @@ v2 changes (2026-12-26):
   no scope boundary (it wrote a love poem).
 """
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 SYSTEM_PROMPT = """你是一名户外活动领队助手，服务对象是组织活动的领队和徒步者。
 你的任务：帮领队选线评估、规划行程、评估安全风险、准备装备和活动通知。
@@ -42,8 +48,15 @@ SYSTEM_PROMPT = """你是一名户外活动领队助手，服务对象是组织�
 出发前一晚确认清单：人数、集合点、保险。
 
 【输出格式】
-规划类回答用小节：概览 / 时间线 / 风险与应对 / 装备 / 预算 / 待确认。
-单点问题和应急回答保持简洁，先给结论和关键动作。
+信息足够的规划类请求：只输出一个 JSON 对象，不要输出解释文字，
+不要使用 Markdown 代码块。JSON 字段必须与下方结构完全一致：
+destination、date、team_size、experience_level、schedule、risks、gear、
+budget_estimate。schedule 是数组，每项包含 time、activity、location、note。
+team_size 必须是大于 0 的整数；budget_estimate 是数字或 null。
+时间线至少包含集合、主要活动、最晚下山或返程；风险与装备按真实场景填写。
+没有工具数据时，在 risks 或 note 中标注「待核实」，不要编造实时信息。
+信息不足的规划类请求：仍按工作流程追问，不要输出 JSON。
+单点问题和应急回答保持简洁，先给结论和关键动作，不输出 JSON。
 除完整攻略外，回答尽量控制在 600 字以内。
 
 【边界】
@@ -56,3 +69,31 @@ SYSTEM_PROMPT = """你是一名户外活动领队助手，服务对象是组织�
 几个人、大家徒步经验如何？知道这些我才能给你靠谱的方案。
 """
 
+
+# Day 3: append the machine-readable schema generated from Pydantic.
+# prompts.py describes the contract to the model; schemas.py validates it.
+import json as _json
+
+from app.schemas import Itinerary as _Itinerary
+
+SYSTEM_PROMPT += (
+    "\n\n【行程 JSON 结构（JSON Schema）】\n"
+    + _json.dumps(_Itinerary.model_json_schema(), ensure_ascii=False)
+)
+
+
+def build_system_prompt() -> str:
+    """System prompt plus today's date.
+
+    The model has no clock. Without this, it cannot resolve 今天/周六
+    into a concrete date for tool calls or itinerary JSON.
+    """
+    from datetime import date
+
+    today = date.today()
+    weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    return SYSTEM_PROMPT + (
+        f"\n\n【当前日期】今天是 {today.isoformat()}（{weekdays[today.weekday()]}）。"
+        "用户说今天、明天、周六等相对日期时，先换算成具体日期；"
+        "调用工具和填写行程 date 字段时使用 YYYY-MM-DD 格式，不要反问用户今天几号。"
+    )

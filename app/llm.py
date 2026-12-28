@@ -18,13 +18,19 @@ class ChatResult:
     model: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # Day 4: tool calls the model wants us to run. Each item:
+    # {"id": ..., "name": ..., "arguments": "{...json string...}"}
+    tool_calls: list[dict] | None = None
+    # The raw assistant message, appended to history as-is so the next
+    # request shows the model its own tool call.
+    assistant_message: dict | None = None
 
 
 class MockLLM:
     """Fake model for offline learning. Echoes context size so you can
     *see* that history is passed in every time."""
 
-    def chat(self, messages: list[dict[str, str]]) -> ChatResult:
+    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> ChatResult:
         last_user = next(
             (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
         )
@@ -52,18 +58,46 @@ class OpenAICompatibleLLM:
 
         self.client = OpenAI(api_key=settings.api_key, base_url=settings.base_url)
 
-    def chat(self, messages: list[dict[str, str]]) -> ChatResult:
-        response = self.client.chat.completions.create(
-            model=settings.model,
-            messages=messages,
-            temperature=settings.temperature,
-        )
+    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> ChatResult:
+        request = {
+            "model": settings.model,
+            "messages": messages,
+            "temperature": settings.temperature,
+        }
+        if tools:
+            request["tools"] = tools
+        response = self.client.chat.completions.create(**request)
         usage = response.usage
+        message = response.choices[0].message
+        tool_calls = None
+        assistant_message = {"role": "assistant", "content": message.content or ""}
+        if message.tool_calls:
+            tool_calls = [
+                {
+                    "id": call.id,
+                    "name": call.function.name,
+                    "arguments": call.function.arguments,
+                }
+                for call in message.tool_calls
+            ]
+            assistant_message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
+                    },
+                }
+                for call in message.tool_calls
+            ]
         return ChatResult(
-            text=response.choices[0].message.content or "",
+            text=message.content or "",
             model=settings.model,
             prompt_tokens=usage.prompt_tokens if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
+            tool_calls=tool_calls,
+            assistant_message=assistant_message,
         )
 
 
